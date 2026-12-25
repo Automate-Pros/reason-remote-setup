@@ -69,6 +69,13 @@ function fakeApps(apps = ["Reason 13.app", "Elgato Stream Deck.app"]) {
   return dir;
 }
 
+/**
+ * The user the sudo tests hand files to: whoever really ran sudo, as in a real install. "nobody"
+ * is only the fallback for a plain root shell, because macOS's chown refuses its group number.
+ */
+const sudoUser = process.env.SUDO_USER && process.env.SUDO_USER !== "root" ? process.env.SUDO_USER : "nobody";
+const sudoUid = () => Number(spawnSync("id", ["-u", sudoUser], { encoding: "utf8" }).stdout.trim());
+
 const pinned = () => {
   const text = readFileSync(script, "utf8");
   return { tag: /^BUNDLE_TAG="([^"]+)"$/m.exec(text)?.[1], sum: /^BUNDLE_SHA256="([0-9a-f]{64})"$/m.exec(text)?.[1], text };
@@ -244,24 +251,24 @@ describe("install.sh", () => {
 
   it("under sudo, gives the per-user copy back to the user who ran sudo", { skip: process.getuid?.() !== 0 && "needs root" }, () => {
     const user = tempDir();
-    const res = run({ REASON_REMOTE_BUNDLE: makeBundle(), REASON_REMOTE_ROOTS: user, SUDO_USER: "nobody" });
+    const res = run({ REASON_REMOTE_BUNDLE: makeBundle(), REASON_REMOTE_ROOTS: user, SUDO_USER: sudoUser });
     assert.equal(res.status, 0, res.out);
     // statSync, not `stat -c`: BSD stat on macOS has no -c.
-    const nobody = Number(spawnSync("id", ["-u", "nobody"], { encoding: "utf8" }).stdout.trim());
-    assert.equal(statSync(join(user, "Maps", "Automate Pros")).uid, nobody);
+    const owner = sudoUid();
+    assert.equal(statSync(join(user, "Maps", "Automate Pros")).uid, owner);
   });
 
   it("under sudo, also gives back the parent folders it had to create", { skip: process.getuid?.() !== 0 && "needs root" }, () => {
     // ~/Library/Application Support exists; Propellerhead Software/Remote/... may not yet.
     const support = tempDir();
     const root = join(support, "Propellerhead Software", "Remote");
-    const res = run({ REASON_REMOTE_BUNDLE: makeBundle(), REASON_REMOTE_ROOTS: root, SUDO_USER: "nobody" });
+    const res = run({ REASON_REMOTE_BUNDLE: makeBundle(), REASON_REMOTE_ROOTS: root, SUDO_USER: sudoUser });
     assert.equal(res.status, 0, res.out);
-    const nobody = Number(spawnSync("id", ["-u", "nobody"], { encoding: "utf8" }).stdout.trim());
+    const owner = sudoUid();
     for (const dir of [join(support, "Propellerhead Software"), root, join(root, "Codecs"), join(root, "Codecs", "Lua Codecs"), join(root, "Maps")]) {
-      assert.equal(statSync(dir).uid, nobody, `${dir} should belong to the sudo user`);
+      assert.equal(statSync(dir).uid, owner, `${dir} should belong to the sudo user`);
     }
-    for (const f of CODEC) assert.equal(statSync(join(root, "Codecs", "Lua Codecs", "Automate Pros", f)).uid, nobody, f);
+    for (const f of CODEC) assert.equal(statSync(join(root, "Codecs", "Lua Codecs", "Automate Pros", f)).uid, owner, f);
     // The folder that already existed is left as it was.
     assert.equal(statSync(support).uid, 0);
   });
